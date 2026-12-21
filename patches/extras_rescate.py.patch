@@ -1,0 +1,260 @@
+--- a/extras_rescate.py
++++ b/extras_rescate.py
+@@ -1,127 +1,8 @@
+-#!/usr/bin/env python3
+-"""Map-backed rescue and unmounted FAT32 extraction. Never repairs originals."""
+-import argparse
++"""Read-only FAT32 verification from a caller-owned binary stream."""
+ import hashlib
+-import json
+-import os
+ import struct
+-import sys
+-from extras_comun import (CHUNK, abrir, destino, disponible, ejecutar, fallo,
+-                          main_seguro, parser_destino, plan, proteger_salida,
+-                          salida, sin_enlaces)
+-from extras_inspeccion import leer, sha
+-from i18n import t
+-
+-
+-def crear(path, size=0):
+-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+-    try:
+-        os.ftruncate(fd, size)
+-        os.fsync(fd)
+-    finally:
+-        os.close(fd)
+-
+-
+-def guardar(path, data):
+-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+-    with os.fdopen(fd, 'w') as f:
+-        json.dump(data, f, sort_keys=True)
+-        f.flush()
+-        os.fsync(f.fileno())
+-
+-
+-def mapa_completo(path, size, parcial=False):
+-    if parcial and os.stat(path).st_size == 0:
+-        return True
+-    cursor = 0
+-    all_done = True
+-    with open(path) as f:
+-        for line in f:
+-            parts = line.split()
+-            if not parts or parts[0].startswith('#'):
+-                continue
+-            if len(parts) != 3:
+-                return False
+-            try:
+-                offset, length = int(parts[0], 0), int(parts[1], 0)
+-            except ValueError:
+-                # Current position/status/pass line, not an extent.
+-                if parts[1] in ('?', '*', '/', '-', '+'):
+-                    continue
+-                return False
+-            if offset != cursor or length <= 0 or parts[2] not in ('?', '*', '/', '-', '+'):
+-                return False
+-            all_done = all_done and parts[2] == '+'
+-            cursor += length
+-            if cursor > size:
+-                return False
+-    return cursor == size and (parcial or all_done)
+-
+-
+-def clonar(args, size):
+-    ddrescue, ddlog = disponible('ddrescue'), disponible('ddrescuelog')
+-    out = proteger_salida(args.salida, args.ruta, permitir=True)
+-    mapfile = proteger_salida(args.mapa, args.ruta, permitir=True)
+-    manifest = proteger_salida(mapfile + '.identity.json', args.ruta, permitir=True)
+-    if len(set((out, mapfile, manifest, args.ruta))) != 4:
+-        fallo('output_alias')
+-    existing = [os.path.exists(p) for p in (out, mapfile, manifest)]
+-    if any(existing) and not all(existing):
+-        fallo('resume_requires_image_map_identity')
+-    if args.dry_run:
+-        return plan(args, args.ruta, size,
+-                    'gddrescue: ddrescue --no-scrape --sparse --size=%d SOURCE %s %s; ddrescue -r3; ddrescuelog --done-status; SHA-256' % (size, out, mapfile))
+-    if not ddrescue or not ddlog:
+-        print(t('rescue.missing', 'Falta ddrescue/ddrescuelog; instala gddrescue'), file=sys.stderr)
+-        return 2
+-    identity = {'schema': 1, 'source': args.ruta, 'source_identity': list(args.identidad),
+-                'size': size, 'source_block_identity': args.huella, 'output': out, 'map': mapfile}
+-    if all(existing):
+-        with open(manifest) as f:
+-            saved = json.load(f)
+-        for k, v in identity.items():
+-            if saved.get(k) != v:
+-                fallo('resume_identity')
+-        for k, p in (('output_inode', out), ('map_inode', mapfile)):
+-            s = os.stat(p)
+-            if saved.get(k) != [s.st_dev, s.st_ino] or s.st_nlink != 1:
+-                fallo('resume_inode')
+-        if os.stat(out).st_size != size:
+-            fallo('resume_size')
+-        if not mapa_completo(mapfile, size, parcial=True):
+-            fallo('resume_map_range')
+-    else:
+-        crear(out, size)
+-        crear(mapfile)
+-        for k, p in (('output_inode', out), ('map_inode', mapfile)):
+-            s = os.stat(p)
+-            identity[k] = [s.st_dev, s.st_ino]
+-        guardar(manifest, identity)
+-    # Revalidate source before each phase; maps stay available after interruption.
+-    for options in (['--no-scrape', '--sparse'], ['-r3', '--sparse']):
+-        with abrir(args):
+-            result = ejecutar([ddrescue, '--quiet'] + options + ['--size=%d' % size, args.ruta, out, mapfile], size)
+-        if result.returncode not in (0, 1):
+-            salida(args, {'schema': 1, 'mode': 'clonar', 'complete': False, 'map': mapfile})
+-            return 3
+-        if mapa_completo(mapfile, size):
+-            break
+-    done = ejecutar([ddlog, '--done-status', mapfile], size)
+-    complete = done.returncode == 0 and mapa_completo(mapfile, size)
+-    data = {'schema': 1, 'mode': 'clonar', 'complete': complete, 'map': mapfile,
+-            'output': out, 'sha256': None, 'matches': None}
+-    if not complete:
+-        salida(args, data)
+-        return 3
+-    with abrir(args) as f:
+-        source_hash = sha(f, size)
+-    sin_enlaces(out)
+-    with open(out, 'rb') as f:
+-        clone_hash = sha(f, size)
+-    data.update({'sha256': clone_hash, 'source_sha256': source_hash,
+-                 'matches': source_hash == clone_hash})
+-    salida(args, data)
+-    return 0 if data['matches'] else 1
++from .extras_comun import CHUNK, fallo, validar_geometria
++from .extras_inspeccion import leer, LecturaIncompleta
+ 
+ 
+ class FAT32:
+@@ -172,20 +53,21 @@
+                 raise ValueError('fat32_divergent')
+         self.fat_offset = first
+         self.used = set()
++        self.directories = 0
+         self.files = []
+ 
+     def chain(self, start):
+         cluster = start
+-        seen = set()
+-        while cluster < 0x0ffffff8:
+-            if not 2 <= cluster < self.clusters + 2 or cluster in seen or cluster in self.used:
++        while True:
++            if not 2 <= cluster < min(self.clusters + 2, 0x0ffffff0) or cluster in self.used:
+                 raise ValueError('fat32_chain_or_crosslink')
+-            seen.add(cluster)
++            if len(self.used) >= 1_000_000:
++                raise ValueError('fat32_chain_limit')
+             self.used.add(cluster)
+             yield cluster
+             cluster = struct.unpack('<I', leer(self.f, self.fat_offset + 4 * cluster, 4))[0] & 0x0fffffff
+-            if len(seen) > self.clusters:
+-                raise ValueError('fat32_chain_limit')
++            if cluster >= 0x0ffffff8:
++                break
+ 
+     def cluster(self, c):
+         return leer(self.f, self.offset + (self.data_sector + (c - 2) * self.spc) * self.bps,
+@@ -209,6 +91,9 @@
+     def directory(self, start, prefix='', depth=0, parent=0):
+         if depth > 64:
+             raise ValueError('fat32_directory_depth')
++        self.directories += 1
++        if self.directories > 10000:
++            raise ValueError('fat32_directory_limit')
+         ended = False
+         names = set()
+         pending = []
+@@ -286,70 +171,24 @@
+         return self.files
+ 
+ 
+-def fat32(args, size):
+-    if args.offset < 0 or args.offset % args.sector or args.offset + 512 > size:
++def validar_fat32(size, sector=512, offset=0):
++    validar_geometria(size, sector)
++    if type(offset) is not int or offset < 0 or offset % sector or offset + 512 > size:
+         fallo('fat_offset')
+-    out = None
+-    if args.salida:
+-        out = proteger_salida(args.salida, args.ruta)
+-    if args.dry_run:
+-        return plan(args, args.ruta, size, 'BPB; FAT1 == FAT2; chains; directories; SHA-256; mtools: mcopy -i SOURCE@@OFFSET ::FILE OUTPUT')
+-    with abrir(args) as f:
+-        try:
+-            fs = FAT32(f, size, args.offset)
+-            files = fs.directory(fs.root)
+-        except (ValueError, UnicodeError) as e:
+-            if str(e).endswith(('_limit', '_depth')):
+-                salida(args, {'schema': 1, 'mode': 'fat32', 'verified': False, 'reason': str(e)})
+-                return 3
+-            salida(args, {'schema': 1, 'mode': 'fat32', 'verified': False, 'reason': str(e)})
+-            return 1
+-    if out:
+-        mcopy = disponible('mcopy')
+-        if not mcopy:
+-            print(t('fat.missing', 'Falta mcopy; instala mtools'), file=sys.stderr)
+-            return 2
+-        os.mkdir(out, 0o700)
+-        for item in files:
+-            target = os.path.join(out, item['path'])
+-            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+-            with abrir(args):
+-                r = ejecutar([mcopy, '-n', '-i', args.ruta + '@@' + str(args.offset),
+-                              '::/' + item['path'], target], size)
+-            if r.returncode != 0:
+-                return 3
+-            sin_enlaces(target)
+-            if not os.path.isfile(target) or os.stat(target).st_size != item['bytes']:
+-                return 1
+-            with open(target, 'rb') as f:
+-                if sha(f, item['bytes']) != item['sha256']:
+-                    return 1
+-    salida(args, {'schema': 1, 'mode': 'fat32', 'verified': True, 'files': files,
+-                  'hidden_sectors': fs.hidden, 'output': out})
+-    return 0
+ 
+ 
+-def main(argv=None):
+-    p = argparse.ArgumentParser()
+-    p.add_argument('modo', choices=('clonar', 'fat32'))
+-    parser_destino(p)
+-    p.add_argument('--salida')
+-    p.add_argument('--mapa')
+-    p.add_argument('--offset', type=int, default=0)
+-    args = p.parse_args(argv)
+-    def run():
+-        if args.salida is not None and not args.salida:
+-            fallo('empty_output')
+-        if args.modo == 'clonar' and (not args.salida or not args.mapa):
+-            fallo('clone_requires_output_and_map')
+-        if args.modo == 'clonar' and args.offset != 0:
+-            fallo('clone_offset_unsupported')
+-        if args.modo == 'fat32' and args.mapa is not None:
+-            fallo('fat_map_unsupported')
+-        path, size = destino(args)
+-        return clonar(args, size) if args.modo == 'clonar' else fat32(args, size)
+-    return main_seguro(run)
+-
+-
+-if __name__ == '__main__':
+-    sys.exit(main())
++def fat32(f, size, sector=512, offset=0):
++    """Verify filesystem metadata and reachable files; no extraction."""
++    validar_fat32(size, sector, offset)
++    data = {'schema': 1, 'mode': 'fat32', 'verified': False}
++    try:
++        fs = FAT32(f, size, offset)
++        files = fs.directory(fs.root)
++    except (OSError, LecturaIncompleta):
++        return dict(data, reason='image_read_incomplete'), 3
++    except UnicodeError:
++        return dict(data, reason='fat32_name_encoding'), 1
++    except ValueError as exc:
++        reason = str(exc)
++        return dict(data, reason=reason), (3 if reason.endswith(('_limit', '_depth')) else 1)
++    return dict(data, verified=True, files=files, hidden_sectors=fs.hidden, output=None), 0

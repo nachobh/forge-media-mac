@@ -1,0 +1,12 @@
+{
+  "m1.blocked": "Operation blocked: {reason}",
+  "m1.incomplete": "Incomplete evidence: {reason}",
+  "m1.interrupted": "Operation interrupted; not verified",
+  "m1.plan": "Validate {mode} on {path} ({size} bytes), without execution; actions and requirements: {actions}",
+  "m1.result": "Result for {mode}: {data}",
+  "m1.surface.plan": "read in chunks of up to 1 MiB; stop at the first error; does not prove real capacity",
+  "qemu.blocked": "QEMU test blocked: {reason}",
+  "qemu.plan": "Launch {orden}; capture serial; marker {marca}; verdict within {segundos} s; the source is never written",
+  "tools.summary": "{n} available, {m} missing",
+  "tools.title": "System tools"
+}

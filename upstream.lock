@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "url": "https://github.com/nachobh/forge-media.git",
+  "commit": "52ff8b6d26f3fc84f6748196e27f500959e488bf",
+  "files": [
+    {
+      "source": "LICENSE",
+      "destination": "LICENSE"
+    },
+    {
+      "source": "NOTICE",
+      "destination": "NOTICE"
+    },
+    {
+      "source": "extras_veredicto.py",
+      "destination": "extras_veredicto.py",
+      "imports": [
+        "import re"
+      ]
+    },
+    {
+      "source": "extras_seguridad.py",
+      "destination": "extras_seguridad.py",
+      "patch": "extras_seguridad.py.patch",
+      "imports": []
+    },
+    {
+      "source": "extras_comun.py",
+      "destination": "extras_comun.py",
+      "patch": "extras_comun.py.patch",
+      "imports": [
+        "from .extras_seguridad import Bloqueo"
+      ]
+    },
+    {
+      "source": "extras_inspeccion.py",
+      "destination": "extras_inspeccion.py",
+      "patch": "extras_inspeccion.py.patch",
+      "imports": [
+        "from .extras_comun import CHUNK, fallo, validar_geometria",
+        "import errno",
+        "import hashlib",
+        "import re",
+        "import struct",
+        "import time",
+        "import zlib"
+      ]
+    },
+    {
+      "source": "extras_rescate.py",
+      "destination": "extras_rescate.py",
+      "patch": "extras_rescate.py.patch",
+      "imports": [
+        "from .extras_comun import CHUNK, fallo, validar_geometria",
+        "from .extras_inspeccion import leer, LecturaIncompleta",
+        "import hashlib",
+        "import struct"
+      ]
+    },
+    {
+      "source": "extras_tablas.py",
+      "destination": "extras_tablas.py",
+      "patch": "extras_tablas.py.patch",
+      "imports": [
+        "import struct",
+        "import uuid",
+        "import zlib"
+      ]
+    },
+    {
+      "source": "fixtures_m1.py",
+      "destination": "fixtures_m1.py",
+      "patch": "fixtures_m1.py.patch",
+      "imports": [
+        "import struct",
+        "import zlib"
+      ]
+    },
+    {
+      "source": "i18n.py",
+      "destination": "i18n.py",
+      "patch": "i18n.py.patch",
+      "imports": [
+        "import json",
+        "import os",
+        "import re",
+        "import sys"
+      ]
+    },
+    {
+      "source": "i18n/es.json",
+      "destination": "i18n/es.json",
+      "patch": "i18n-es.json.patch"
+    },
+    {
+      "source": "i18n/en.json",
+      "destination": "i18n/en.json",
+      "patch": "i18n-en.json.patch"
+    }
+  ]
+}

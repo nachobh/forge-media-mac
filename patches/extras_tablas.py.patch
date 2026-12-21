@@ -1,0 +1,44 @@
+--- a/extras_tablas.py
++++ b/extras_tablas.py
+@@ -63,13 +63,18 @@
+         return p
+ 
+     def overlaps(parts):
+-        for n, a in enumerate(parts):
+-            for b in parts[n + 1:]:
+-                lo = max(a['start'], b['start'])
+-                hi = min(a['start'] + a['sectors'], b['start'] + b['sectors'])
+-                if lo < hi:
+-                    error('partition_overlap', indices=[a['index'], b['index']],
+-                          start=lo, end=hi)
++        # One witness per overlapping entry instead of quadratic pair reports.
++        previous = None
++        max_end = -1
++        for current in sorted(parts, key=lambda p: p['start']):
++            end = current['start'] + current['sectors']
++            if end <= current['start']:
++                continue
++            if current['start'] < max_end:
++                error('partition_overlap', indices=[previous['index'], current['index']],
++                      start=current['start'], end=min(end, max_end))
++            if end > max_end:
++                previous, max_end = current, end
+ 
+     def parse_gpt(lba):
+         h = read(lba, sector)
+@@ -287,3 +292,15 @@
+                                                   for n in range(64) if p['attrs'] & (1 << n))
+         lines.append(line)
+     return '\n'.join(lines) + '\n'
++
++
++def disenar(f, size, sector):
++    """Return the declarative design and public rc, without applying it."""
++    data = disenar_tabla(f, size, sector)
++    if 'table_read_error' in data['errors']:
++        rc = 3
++    elif data['errors']:
++        rc = 1
++    else:
++        rc = 0
++    return data, rc

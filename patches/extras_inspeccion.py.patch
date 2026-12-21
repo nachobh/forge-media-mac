@@ -1,0 +1,234 @@
+--- a/extras_inspeccion.py
++++ b/extras_inspeccion.py
+@@ -1,24 +1,23 @@
+ #!/usr/bin/env python3
+ """Read-only inspection engines. No implicit host discovery."""
+-import argparse
+ import errno
+ import hashlib
+-import json
+ import re
+-import shlex
+ import struct
+ import time
+ import zlib
+-from i18n import t
+-from extras_comun import (CHUNK, abrir, destino, disponible, ejecutar, fallo,
+-                          main_seguro, parser_destino, plan, salida)
++from .extras_comun import CHUNK, fallo, validar_geometria
++
++
++class LecturaIncompleta(ValueError):
++    """The validated stream did not supply the declared bytes."""
+ 
+ 
+ def leer(f, offset, length):
+     f.seek(offset)
+     data = f.read(length)
+     if len(data) != length:
+-        raise ValueError('short_read:%d:%d' % (offset, length))
++        raise LecturaIncompleta('short_read:%d:%d' % (offset, length))
+     return data
+ 
+ 
+@@ -28,39 +27,10 @@
+     while done < length:
+         b = f.read(min(CHUNK, length - done))
+         if not b:
+-            raise ValueError('short_read:%d' % done)
++            raise LecturaIncompleta('short_read:%d' % done)
+         done += len(b)
+         h.update(b)
+     return h.hexdigest()
+-
+-
+-def parse_lsblk(text, legacy=False):
+-    """Normalize util-linux JSON trees and old -P key/value rows."""
+-    if not legacy:
+-        obj = json.loads(text)
+-        def normalize(rows):
+-            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+-                raise ValueError('lsblk_shape')
+-            result = []
+-            for row in rows:
+-                item = dict((k.lower(), v) for k, v in row.items())
+-                if 'size' in item and item['size'] is not None:
+-                    item['size'] = int(item['size'])
+-                item['children'] = normalize(item.get('children') or [])
+-                result.append(item)
+-            return result
+-        if not isinstance(obj, dict) or 'blockdevices' not in obj:
+-            raise ValueError('lsblk_shape')
+-        return normalize(obj['blockdevices'])
+-    rows = []
+-    for line in text.splitlines():
+-        row = dict(field.split('=', 1) for field in shlex.split(line))
+-        row = dict((k.lower(), v) for k, v in row.items())
+-        if 'size' in row:
+-            row['size'] = int(row['size'])
+-        row['children'] = []
+-        rows.append(row)
+-    return rows
+ 
+ 
+ def gpt(f, lba, size, sector):
+@@ -140,10 +110,14 @@
+     protective = any(p['type'] == 'ee' for p in partitions)
+     table = 'dos' if partitions else 'none'
+     primary = secondary = None
+-    if protective or leer(f, sector, 8) == b'EFI PART':
++    if protective or (size >= sector + 8 and leer(f, sector, 8) == b'EFI PART'):
++        table = 'hybrid' if any(p['type'] != 'ee' for p in partitions) else 'gpt'
++        if size < 2 * sector:
++            errors.append('gpt_crc_or_geometry')
++            return {'table': table, 'partitions': partitions, 'gpt_primary': None,
++                    'gpt_secondary': None, 'errors': errors}
+         primary = gpt(f, 1, size, sector)
+         secondary = gpt(f, size // sector - 1, size, sector)
+-        table = 'hybrid' if any(p['type'] != 'ee' for p in partitions) else 'gpt'
+         if not primary['valid'] or not secondary['valid']:
+             errors.append('gpt_crc_or_geometry')
+         elif (primary['backup_lba'] != secondary['lba'] or secondary['backup_lba'] != 1 or
+@@ -161,50 +135,36 @@
+             'gpt_secondary': secondary, 'errors': errors}
+ 
+ 
+-def analizar(args, size):
+-    with abrir(args) as f:
+-        data = tablas(f, size, args.sector)
++def validar_analizar(size, sector):
++    validar_geometria(size, sector)
++    if size < 512:
++        fallo('image_too_small')
++
++
++def analizar(f, size, sector):
++    """Inspect an authorized binary stream; return (schema-1 data, rc)."""
++    validar_analizar(size, sector)
++    try:
++        data = tablas(f, size, sector)
++        rc = 1 if data['errors'] else 0
++    except (OSError, LecturaIncompleta):
++        data = {'table': None, 'partitions': [], 'gpt_primary': None,
++                'gpt_secondary': None, 'errors': []}
++        rc = 3
+     data.update({'schema': 1, 'mode': 'analizar', 'size_bytes': size,
+-                 'logical_sector': args.sector, 'sectors': size // args.sector,
+-                 'provenance': ['stdlib'], 'signatures': [], 'external': {}, 'discrepancies': []})
+-    for name, options in (('sfdisk', ['--json']), ('blkid', ['-p', '-o', 'export']),
+-                          ('fdisk', ['-l'])):
+-        binary = disponible(name)
+-        if not binary:
+-            data['external'][name] = {'available': False}
+-            continue
+-        with abrir(args):
+-            r = ejecutar([binary] + options + [args.ruta], size)
+-        item = {'available': True, 'rc': r.returncode, 'output': r.stdout}
+-        data['external'][name] = item
+-        data['provenance'].append(name)
+-        if name == 'blkid' and r.returncode == 0:
+-            data['signatures'] = [dict(line.split('=', 1) for line in r.stdout.splitlines() if '=' in line)]
+-        if name == 'sfdisk' and r.returncode == 0:
+-            try:
+-                item['parsed'] = json.loads(r.stdout)
+-                label = item['parsed']['partitiontable']['label']
+-                if label != data['table'] and data['table'] != 'hybrid':
+-                    data['discrepancies'].append('sfdisk_label')
+-            except (ValueError, KeyError):
+-                data['discrepancies'].append('sfdisk_json')
+-    if args.dispositivo:
+-        binary = disponible('lsblk')
+-        if binary:
+-            cols = 'NAME,PATH,SIZE,TYPE,LOG-SEC,MODEL,SERIAL'
+-            r = ejecutar([binary, '-J', '-b', '-o', cols, args.ruta], size)
+-            legacy = r.returncode != 0
+-            if legacy:
+-                r = ejecutar([binary, '-P', '-b', '-o', cols, args.ruta], size)
+-            if r.returncode == 0:
+-                data['external']['lsblk'] = parse_lsblk(r.stdout, legacy)
+-            else:
+-                data['discrepancies'].append('lsblk_failed')
+-    salida(args, data)
+-    return 1 if data['errors'] else (3 if data['discrepancies'] else 0)
++                 'logical_sector': sector, 'sectors': size // sector,
++                 'provenance': ['stdlib'], 'signatures': [],
++                 'external': {'available': False, **{name: {'available': False}
++                     for name in ('sfdisk', 'blkid', 'fdisk', 'lsblk')}},
++                 'discrepancies': ['image_read_incomplete'] if rc == 3 else []})
++    return data, rc
+ 
+ 
+ def barrer(f, size, chunk=CHUNK):
++    """Read the declared bytes once, stopping on first error (never capacity)."""
++    validar_geometria(size, 512)
++    if type(chunk) is not int or not 0 < chunk <= CHUNK:
++        fallo('invalid_chunk')
+     errors = []
+     offset = 0
+     max_latency = 0.0
+@@ -228,42 +188,26 @@
+             'proves_capacity': False}, (0 if not errors else (1 if verdict == 'negative' else 3))
+ 
+ 
+-def main(argv=None):
+-    p = argparse.ArgumentParser()
+-    p.add_argument('modo', choices=('analizar', 'superficie', 'checksum'))
+-    parser_destino(p)
+-    p.add_argument('--bytes', type=int)
+-    p.add_argument('--esperar')
+-    args = p.parse_args(argv)
+-    def run():
+-        path, size = destino(args)
+-        if args.bytes is not None and (args.modo != 'checksum' or not 0 < args.bytes <= size):
+-            fallo('invalid_bytes')
+-        if args.esperar is not None and (args.modo != 'checksum' or not re.fullmatch(r'[0-9a-fA-F]{64}', args.esperar)):
+-            fallo('invalid_sha256')
+-        if size < 512 and args.modo == 'analizar':
+-            fallo('image_too_small')
+-        if args.dry_run:
+-            actions = {'analizar': 'stdlib MBR/EBR/GPT CRC; sfdisk --json; blkid -p -o export; fdisk -l',
+-                       'superficie': t('m1.surface.plan', 'lectura por tramos de hasta 1 MiB; detenerse al primer error; no demuestra capacidad real'),
+-                       'checksum': 'SHA-256 bytes=%s expected=%s' % (args.bytes or size, args.esperar or '-')}
+-            return plan(args, path, size, actions[args.modo])
+-        if args.modo == 'analizar':
+-            return analizar(args, size)
+-        with abrir(args) as f:
+-            if args.modo == 'superficie':
+-                data, rc = barrer(f, size)
+-            else:
+-                digest = sha(f, args.bytes or size)
+-                match = None if not args.esperar else digest == args.esperar.lower()
+-                data = {'schema': 1, 'mode': 'checksum', 'bytes': args.bytes or size,
+-                        'sha256': digest, 'matches': match}
+-                rc = 1 if match is False else 0
+-        salida(args, data)
+-        return rc
+-    return main_seguro(run)
+-
+-
+-if __name__ == '__main__':
+-    import sys
+-    sys.exit(main())
++def validar_checksum(size, length=None, expected=None):
++    validar_geometria(size, 512)
++    if length is not None and (type(length) is not int or not 0 < length <= size):
++        fallo('invalid_bytes')
++    if expected is not None and (not isinstance(expected, str) or
++                                 not re.fullmatch(r'[0-9a-fA-F]{64}', expected)):
++        fallo('invalid_sha256')
++
++
++def checksum(f, size, length=None, expected=None):
++    """SHA-256 of the entire stream or its first length bytes, from offset 0."""
++    validar_checksum(size, length, expected)
++    count = size if length is None else length
++    data = {'schema': 1, 'mode': 'checksum', 'bytes': count, 'sha256': None, 'matches': None}
++    try:
++        f.seek(0)
++        data['sha256'] = sha(f, count)
++    except (OSError, LecturaIncompleta):
++        data['reason'] = 'image_read_incomplete'
++        return data, 3
++    if expected is not None:
++        data['matches'] = data['sha256'] == expected.lower()
++    return data, (1 if data['matches'] is False else 0)

@@ -1,0 +1,22 @@
+name: Portable checks
+on: [push, pull_request]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@v4
+        with:
+          repository: nachobh/forge-media
+          ref: 52ff8b6d26f3fc84f6748196e27f500959e488bf
+          path: upstream-source
+      - run: python tools/sync_upstream.py --check --source upstream-source
+      - run: python -m compileall -q core tests tools vendor
+      - run: python -m unittest discover -s tests
+      - run: python core/cli_forge.py --comprobar && python vendor/i18n.py --comprobar
+      - run: python tools/make_boot_fixture.py --check
+      - if: hashFiles('forge_media.sh') != ''
+        run: bash -n forge_media.sh && shellcheck -x forge_media.sh

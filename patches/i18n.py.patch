@@ -1,0 +1,49 @@
+--- a/i18n.py
++++ b/i18n.py
+@@ -13,7 +13,7 @@
+ sigue en español (el bash lleva su propio literal de respaldo en cada t()).
+ 
+ Uso desde los módulos Python:
+-    from i18n import t
++    from vendor.i18n import t
+     print(t("wifi.scan.empty",
+             "No se vio ninguna red; prueba otra banda o más segundos"))
+ 
+@@ -36,8 +36,8 @@
+ 
+ 
+ def _dir_catalogos():
+-    """Directorio de catálogos (auditable en tests vía FORGE_I18N_DIR)."""
+-    return os.environ.get("FORGE_I18N_DIR") or os.path.join(
++    """Catálogos empaquetados con el vendor."""
++    return os.path.join(
+         os.path.dirname(os.path.abspath(__file__)), "i18n")
+ 
+ 
+@@ -78,6 +78,8 @@
+ 
+ def leer(idioma):
+     """Lee y valida un catálogo; None si no existe o está roto."""
++    if idioma not in IDIOMAS:
++        return None
+     ruta = os.path.join(_dir_catalogos(), "%s.json" % idioma)
+     try:
+         with open(ruta, encoding="utf-8") as f:
+@@ -137,13 +139,15 @@
+     return _CACHE[idioma]
+ 
+ 
+-def t(clave, es, **valores):
++def t(clave, es, *, lang=None, **valores):
+     """Texto en el idioma activo; cadena de reserva: EN → ES → literal `es`.
+ 
+     `es` debe ser EXACTAMENTE el valor de la clave en i18n/es.json (un test lo
+     vigila): así el módulo funciona incluso sin catálogos ni Python externo.
+     """
+-    idioma = idioma_actual()
++    idioma = idioma_actual() if lang is None else lang
++    if idioma not in IDIOMAS:
++        idioma = DEFECTO
+     if idioma != DEFECTO:
+         cat = _cat(idioma)
+         if cat and clave in cat:

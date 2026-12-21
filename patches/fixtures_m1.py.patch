@@ -1,0 +1,43 @@
+--- a/fixtures_m1.py
++++ b/fixtures_m1.py
+@@ -1,14 +1,6 @@
+ """Synthetic, sparse 64 MiB fixtures. No host block inventory."""
+-import contextlib
+-import io
+-import json
+-import os
+-from pathlib import Path
+ import struct
+-import tempfile
+-import unittest
+ import zlib
+-from unittest import mock
+ 
+ SIZE = 64 * 1024 * 1024
+ 
+@@ -111,25 +103,3 @@
+         f.seek(data_offset + 8192)
+         f.write(payload)
+     return payload
+-
+-
+-class Banco(unittest.TestCase):
+-    def setUp(self):
+-        self.temp = tempfile.TemporaryDirectory()
+-        self.addCleanup(self.temp.cleanup)
+-        self.root = Path(self.temp.name)
+-        self.image = self.root / 'source.img'
+-        sparse(self.image)
+-        self.env = mock.patch.dict(os.environ, {'HOME': str(self.root), 'XDG_CONFIG_HOME': str(self.root / 'config'), 'FORGE_LANG': 'es'})
+-        self.env.start()
+-        self.addCleanup(self.env.stop)
+-
+-    def call(self, module, mode, *options):
+-        out, err = io.StringIO(), io.StringIO()
+-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+-            rc = module.main([mode, '--imagen', str(self.image), '--json'] + list(options))
+-        return rc, out.getvalue(), err.getvalue()
+-
+-    def data(self, module, mode, *options):
+-        rc, out, err = self.call(module, mode, *options)
+-        return rc, json.loads(out), err
